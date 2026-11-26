@@ -8,7 +8,7 @@ from mlflow.tracking import MlflowClient
 import os
 import joblib
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from models.data_split import grouped_train_test_split
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
@@ -16,9 +16,14 @@ from sklearn.preprocessing import OneHotEncoder
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import r2_score, mean_absolute_error
 from datetime import datetime
+import numpy as np
+from sklearn.compose import TransformedTargetRegressor
 
 DATA_PATH = "data/processed/apd_ml_ready.csv"
 MODEL_PATH = "models/modele_regression_rf.pkl"
+
+EXPERIMENTAL_MODE = True
+
 load_dotenv()
 
 MLFLOW_TRACKING_URI = os.getenv(
@@ -28,59 +33,86 @@ MLFLOW_TRACKING_URI = os.getenv(
 
 mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
 
+def signed_log1p(y):
+    return np.sign(y) * np.log1p(np.abs(y))
+
+
+def signed_expm1(y):
+    return np.sign(y) * np.expm1(np.abs(y))
+
 def train_model():
    print(">>> train_model() est exécutée <<<")
    load_dotenv()
    DATABASE_URL = os.getenv("DATABASE_URL")
 
    engine = create_engine(DATABASE_URL)
-   df = pd.read_sql('SELECT * FROM "donnees"', engine)
+   query = '''
+   SELECT *
+   FROM "apd_data"
+   ORDER BY
+       "Num_identification_SNPC",
+       "Annee_de_declaration",
+       "Code_agence",
+       "Code_objet"
+   '''
+
+   df = pd.read_sql(query, engine)
+
+   df = df.rename(columns={
+       "Engagements_(K_EUR)": "Engagements (K EUR)",
+       "Nature_de_l'activite": "Nature de l'activité",
+       "Pays_beneficiaire": "Pays bénéficiaire",
+       "Type_de_financement": "Type de financement",
+       "Canal_de_transfert": "Canal de transfert"
+   })
 
    target = "Engagements (K EUR)"
-   df = df.dropna(subset=[target])
+
    df[target] = pd.to_numeric(df[target], errors="coerce")
    df = df.dropna(subset=[target])
+
+   # Conserver uniquement les engagements positifs
+   df = df[df[target] > 0].copy()
+
+   print("Observations après filtrage :", len(df))
+
    y = df[target]
+
    categorical_features = [
        "Agence",
-       "Nature de l'activite",
-       "Pays beneficiaire",
+       "Nature de l'activité",
+       "Pays bénéficiaire",
        "Secteur",
        "Type de financement",
-       "Canal de transfert"
+       "Canal de transfert",
+       "Genre"
    ]
 
    numeric_features = [
-       "Genre",
        "nb_ODD"
    ]
    features = categorical_features + numeric_features
 
    for col in categorical_features:
-       df[col] = df[col].fillna("Non renseigné").astype(str)
+       df[col] = df[col].astype("object").fillna(
+           "Non renseigné"
+       ).astype(str)
 
    for col in numeric_features:
-       df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
-   
-   for col in categorical_features:
-       if col in df.columns:
-           df[col] = df[col].fillna("Inconnu").astype(str)
-
-   for col in numeric_features:
-       if col in df.columns:
-           df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+       df[col] = pd.to_numeric(df[col], errors="coerce")
+  
 
    X = df[features]
 
-   cat_cols = X.select_dtypes(include=["object"]).columns.tolist()
-   num_cols = X.select_dtypes(include=["number"]).columns.tolist()
+   cat_cols = categorical_features
+   num_cols = numeric_features
 
    preprocessing = ColumnTransformer([
        ("cat", OneHotEncoder(handle_unknown="ignore"), cat_cols),
        ("num", SimpleImputer(strategy="median"), num_cols)
    ])
 
-   model = Pipeline([
+   base_model = Pipeline([
        ("preprocessing", preprocessing),
        ("model", RandomForestRegressor(
            n_estimators=100,
@@ -89,11 +121,47 @@ def train_model():
        ))
    ])
 
-   X_train, X_test, y_train, y_test = train_test_split(
-       X, y, test_size=0.2, random_state=42
+   model = TransformedTargetRegressor(
+       regressor=base_model,
+       func=signed_log1p,
+       inverse_func=signed_expm1,
+       check_inverse=True
    )
 
-   mlflow.set_experiment("APD_regression")
+   train_idx, test_idx = grouped_train_test_split(
+       df,
+       test_size=0.2,
+       random_state=42
+   )
+
+   X_train = X.iloc[train_idx]
+   X_test = X.iloc[test_idx]
+   y_train = y.iloc[train_idx]
+   y_test = y.iloc[test_idx]
+
+   print("\n=== Distribution de la cible ===")
+
+   print("\n--- TRAIN ---")
+   print(y_train.describe(
+       percentiles=[0.25, 0.5, 0.75, 0.90, 0.95, 0.99]
+   ))
+
+   print("\n--- TEST ---")
+   print(y_test.describe(
+       percentiles=[0.25, 0.5, 0.75, 0.90, 0.95, 0.99]
+   ))
+
+   print("\n=== Engagements totaux ===")
+   print("Total train :", y_train.sum())
+   print("Total test :", y_test.sum())
+
+   print("Observations train :", len(X_train))
+   print("Observations test :", len(X_test))
+
+   if EXPERIMENTAL_MODE:
+       mlflow.set_experiment("APD_regression_experimental")
+   else:
+       mlflow.set_experiment("APD_regression")
    with mlflow.start_run():
        import subprocess
 
@@ -107,16 +175,41 @@ def train_model():
 
            mlflow.set_tag("git_commit", git_commit)
            mlflow.set_tag("git_message", git_message)
-           dataset_version = datetime.fromtimestamp(
-               os.path.getmtime(DATA_PATH)
-           ).strftime("%Y-%m-%d_%H-%M-%S")
+           import hashlib
+
+           dataset_version = hashlib.sha256(
+               pd.util.hash_pandas_object(
+                   pd.concat([X_train, y_train], axis=1),
+                   index=False
+               ).values.tobytes()
+           ).hexdigest()
 
            mlflow.set_tag("dataset_version", dataset_version)
-           mlflow.set_tag("dataset_path", DATA_PATH)
-           mlflow.log_artifact(DATA_PATH, artifact_path="dataset")
+           test_dataset_version = hashlib.sha256(
+               pd.util.hash_pandas_object(
+                   pd.concat([X_test, y_test], axis=1),
+                   index=False
+               ).values.tobytes()
+           ).hexdigest()
 
-       except:
-           pass
+           mlflow.set_tag("test_dataset_version", test_dataset_version)
+           mlflow.set_tag("dataset_source", "postgresql")
+           mlflow.set_tag("dataset_table", "apd_data")
+           mlflow.log_param("dataset_rows", len(df))
+           mlflow.log_param("train_rows", len(X_train))
+           mlflow.log_param("test_rows", len(X_test))
+           mlflow.log_param("split_strategy", "GroupShuffleSplit")
+           mlflow.log_param("grouping_strategy", "SNPC_agency_project")
+           mlflow.log_param("test_size", 0.2)
+           mlflow.log_param("random_state", 42)
+           mlflow.log_param("genre_encoding", "categorical")
+           mlflow.log_param("genre_missing_strategy", "Non renseigné")
+           mlflow.log_param("experimental_mode", EXPERIMENTAL_MODE)
+
+       except Exception as e:
+           raise RuntimeError(
+               f"Erreur de traçabilité MLflow : {e}"
+           ) from e
 
        
        model.fit(X_train, y_train)
@@ -135,24 +228,36 @@ def train_model():
        mlflow.log_metric("r2", r2)
        mlflow.log_metric("mae", mae)
 
-       model_name = "apd_regression_model"
+       if EXPERIMENTAL_MODE:
+           model_name = "apd_regression_experimental_model"
+       else:
+           model_name = "apd_regression_model"
 
-       mlflow.sklearn.log_model(
+       model_info = mlflow.sklearn.log_model(
            sk_model=model,
            name="model",
-           registered_model_name=model_name,
            serialization_format="cloudpickle"
+       )
+
+       registered_model = mlflow.register_model(
+           model_uri=model_info.model_uri,
+           name=model_name
        )
 
        client = MlflowClient()
 
-       latest_version = client.get_latest_versions(model_name)[-1].version
-
+       latest_version = registered_model.version
+       
+       best_r2 = None
        best_mae = None
        try:
-           champion = client.get_model_version_by_alias(model_name, "champion")
+           champion = client.get_model_version_by_alias(
+               "apd_regression_model",
+               "champion"
+           )
            champion_run = client.get_run(champion.run_id)
            best_mae = champion_run.data.metrics.get("mae")
+           best_r2 = champion_run.data.metrics.get("r2")
        except Exception as e:
            raise RuntimeError(
                "Impossible de récupérer la MAE du champion MLflow"
@@ -162,7 +267,14 @@ def train_model():
        print("DEBUG - Champion version :", champion.version)
        print("DEBUG - Promotion autorisée :", should_promote(mae, best_mae))
 
-       if should_promote(mae, best_mae):
+       if not EXPERIMENTAL_MODE and (
+           (best_mae is None and best_r2 is None)
+           or (
+               should_promote(mae, best_mae)
+               and best_r2 is not None
+               and r2 > best_r2
+           )
+       ):
            client.set_registered_model_alias(
                name=model_name,
                alias="champion",
@@ -174,10 +286,11 @@ def train_model():
            mlflow.set_tag("promotion", "not_promoted")
            promoted = False
 
-       os.makedirs("models", exist_ok=True)
-       joblib.dump(model, MODEL_PATH)
+       if not EXPERIMENTAL_MODE and promoted:
+           os.makedirs("models", exist_ok=True)
+           joblib.dump(model, MODEL_PATH)
 
-       mlflow.log_artifact(MODEL_PATH)
+           mlflow.log_artifact(MODEL_PATH)
 
        metrics["version"] = latest_version
        metrics["promoted"] = promoted
