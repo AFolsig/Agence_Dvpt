@@ -10,6 +10,12 @@ from etl.collect_batch import collect_next_batch
 from mlflow.tracking import MlflowClient
 from datetime import datetime
 import json
+from monitoring.drift_report import generate_drift_report
+from monitoring.check_drift_and_retrain import (
+    load_drift_report,
+    extract_drift_information,
+    report_already_processed,
+)
 
 load_dotenv()
 
@@ -51,6 +57,34 @@ def health():
        "status": "ok",
        "message": "API disponible"
    }
+
+@app.post(
+    "/drift-report",
+    dependencies=[Depends(verify_api_key)]
+)
+def drift_report():
+    generate_drift_report()
+
+    return {
+        "message": "Rapport Evidently généré avec succès",
+        "report": "reports/data_drift_report.json"
+    }
+
+@app.get("/drift-status", dependencies=[Depends(verify_api_key)])
+def drift_status():
+    report = load_drift_report()
+    info = extract_drift_information(report)
+
+    return {
+        "drift_detected": (
+            info["drift_detected"]
+            and not report_already_processed()
+        ),
+        "drift_share": info["drift_share"],
+        "drifted_columns": info["drifted_columns"],
+        "threshold": info["threshold"],
+        "already_processed": report_already_processed()
+    }
 
 @app.post("/train", dependencies=[Depends(verify_api_key)])
 def train():

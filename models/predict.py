@@ -9,16 +9,23 @@ _model = None
 _model_uri_loaded = None
 
 def get_model():
-   global _model, _model_uri_loaded
+    global _model, _model_uri_loaded
 
-   model_uri = "runs:/1d8d9563883e426ba6b51978e944b82b/model"
+    client = mlflow.tracking.MlflowClient()
 
-   if _model is None or _model_uri_loaded != model_uri:
-       print(f"Chargement du modèle MLflow : {model_uri}")
-       _model = mlflow.pyfunc.load_model(model_uri)
-       _model_uri_loaded = model_uri
+    champion = client.get_model_version_by_alias(
+        MODEL_NAME,
+        MODEL_ALIAS
+    )
 
-   return _model
+    model_uri = f"models:/{MODEL_NAME}/{champion.version}"
+
+    if _model is None or _model_uri_loaded != model_uri:
+        print(f"Chargement du modèle MLflow : {model_uri}")
+        _model = mlflow.pyfunc.load_model(model_uri)
+        _model_uri_loaded = model_uri
+
+    return _model
 
 
 FEATURES = [
@@ -49,8 +56,8 @@ def predict_regression(input_data):
 
    df_input = pd.DataFrame([{
        "Agence": input_data.get("Agence", "Inconnu"),
-       "Nature de l'activite": input_data.get("Nature_de_l_activite", "Inconnu"),
-       "Pays beneficiaire": input_data.get("Pays_beneficiaire", "Inconnu"),
+       "Nature de l'activité": input_data.get("Nature_de_l_activite", "Inconnu"),
+       "Pays bénéficiaire": input_data.get("Pays_beneficiaire", "Inconnu"),
        "Secteur": input_data.get("Secteur", "Inconnu"),
        "Type de financement": input_data.get("Type_de_financement", "Inconnu"),
        "Canal de transfert": input_data.get("Canal_de_transfert", "Inconnu"),
@@ -60,8 +67,8 @@ def predict_regression(input_data):
 
    categorical_cols = [
        "Agence",
-       "Nature de l'activite",
-       "Pays beneficiaire",
+       "Nature de l'activité",
+       "Pays bénéficiaire",
        "Secteur",
        "Type de financement",
        "Canal de transfert",
