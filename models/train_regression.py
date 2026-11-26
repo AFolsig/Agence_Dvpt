@@ -1,5 +1,5 @@
 import pandas as pd
-from models.model_promotion import should_promote
+from models.model_promotion import can_promote_model
 from sqlalchemy import create_engine
 from dotenv import load_dotenv
 import mlflow
@@ -262,19 +262,41 @@ def train_model():
            raise RuntimeError(
                "Impossible de récupérer la MAE du champion MLflow"
            ) from e
-       print("DEBUG - MAE candidat :", repr(mae))
-       print("DEBUG - MAE champion :", repr(best_mae))
-       print("DEBUG - Champion version :", champion.version)
-       print("DEBUG - Promotion autorisée :", should_promote(mae, best_mae))
+       champion_test_version = champion_run.data.tags.get(
+           "test_dataset_version"
+       )
 
-       if not EXPERIMENTAL_MODE and (
-           (best_mae is None and best_r2 is None)
-           or (
-               should_promote(mae, best_mae)
-               and best_r2 is not None
-               and r2 > best_r2
-           )
-       ):
+       comparable_datasets = (
+           bool(champion_test_version)
+           and champion_test_version == test_dataset_version
+           and champion_run.data.params.get("split_strategy")
+           == "GroupShuffleSplit"
+           and champion_run.data.params.get("grouping_strategy")
+           == "SNPC_agency_project"
+           and champion_run.data.params.get("test_rows")
+           == str(len(X_test))
+       )
+
+       promotion_allowed = can_promote_model(
+           mae=mae,
+           best_mae=best_mae,
+           r2=r2,
+           best_r2=best_r2,
+           comparable_datasets=comparable_datasets,
+           experimental_mode=EXPERIMENTAL_MODE
+       )
+
+       mlflow.set_tag(
+           "comparable_datasets", str(comparable_datasets)
+       )
+
+       print("DEBUG - MAE candidat :", mae)
+       print("DEBUG - MAE champion :", best_mae)
+       print("DEBUG - Champion version :", champion.version)
+       print("DEBUG - Jeux comparables :", comparable_datasets)
+       print("DEBUG - Promotion autorisée :", promotion_allowed)
+
+       if promotion_allowed:
            client.set_registered_model_alias(
                name=model_name,
                alias="champion",
