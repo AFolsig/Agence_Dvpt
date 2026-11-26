@@ -1,6 +1,17 @@
+import os
 import mlflow
 import mlflow.pyfunc
 import pandas as pd
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MLFLOW_TRACKING_URI = os.getenv(
+    "MLFLOW_TRACKING_URI",
+    "http://127.0.0.1:5001"
+)
+
+mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
 
 MODEL_NAME = "apd_regression_model"
 MODEL_ALIAS = "champion"
