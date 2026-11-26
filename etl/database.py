@@ -1,10 +1,17 @@
-from sqlalchemy import create_engine
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 
-DATABASE_URL = "sqlite:///apd.db"
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if not DATABASE_URL:
+    raise ValueError("DATABASE_URL absente du fichier .env")
 
 engine = create_engine(DATABASE_URL)
 
-from sqlalchemy import text
 
 def init_db():
 
@@ -51,8 +58,9 @@ def load_batch(df, batch_name):
 
         result = conn.execute(
             text("""
-                INSERT OR IGNORE INTO processed_batches(batch_name)
+                INSERT INTO processed_batches(batch_name)
                 VALUES (:name)
+                ON CONFLICT (batch_name) DO NOTHING
             """),
             {"name": batch_name}
         )

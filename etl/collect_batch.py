@@ -17,8 +17,9 @@ def collect_next_batch():
     files = sorted(
         [
             f for f in os.listdir(BATCH_DIR)
-            if f.endswith(".csv")
-        ]
+            if f.startswith("batch_") and f.endswith(".csv")
+        ],
+        key=lambda f: int(f.removeprefix("batch_").removesuffix(".csv"))
     )
 
     for batch_name in files:
