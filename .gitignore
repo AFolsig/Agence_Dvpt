@@ -30,3 +30,9 @@ backups/
 # Rapports Evidently générés automatiquement
 reports/data_drift_report.html
 reports/data_drift_report.json
+
+# Sauvegarde PostgreSQL Airflow
+airflow_postgres_backup.tar.gz
+
+# Fichiers de sauvegarde locaux
+*.bak
