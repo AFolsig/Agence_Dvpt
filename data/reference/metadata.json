@@ -1,0 +1,15 @@
+{
+    "reference_version": "v1",
+    "source_table": "apd_data",
+    "target": "Engagements_(K_EUR)",
+    "target_filter": "positive_only",
+    "split_strategy": "GroupShuffleSplit",
+    "grouping_strategy": "SNPC_agency_project",
+    "test_size": 0.2,
+    "random_state": 42,
+    "reference_rows": 15403,
+    "reference_columns": 104,
+    "reserved_keys": 16733,
+    "test_sha256": "ba56e238ee5fe369b90c79f972aa07072b644f5cf6911c238fd5d9d74af5fb08",
+    "group_keys_sha256": "1f4a9870ddc18bbaba16b38d02e84b8a133aaf799581d902b9efbe9ccb65c12d"
+}

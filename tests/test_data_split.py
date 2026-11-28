@@ -1,9 +1,11 @@
 import pandas as pd
 import numpy as np
+import pytest
 
 from models.data_split import (
-   build_groups,
-   grouped_train_test_split
+    build_groups,
+    grouped_train_test_split,
+    exclude_reserved_groups
 )
 
 
@@ -90,3 +92,93 @@ def test_reproducibility():
 
    assert np.array_equal(train1, train2)
    assert np.array_equal(test1, test2)
+
+
+def test_exclude_reserved_snpc():
+    df = make_dataset()
+    reserved = df.iloc[[0]].copy()
+
+    allowed, excluded = exclude_reserved_groups(
+        df, reserved
+    )
+
+    assert "S1" not in allowed[
+        "Num_identification_SNPC"
+    ].values
+
+    assert {10, 11}.issubset(excluded.index)
+
+
+def test_exclude_reserved_agency_project():
+    df = make_dataset()
+    reserved = df.iloc[[6]].copy()
+
+    reserved["Num_identification_SNPC"] = "NEW"
+
+    allowed, excluded = exclude_reserved_groups(
+        df, reserved
+    )
+
+    assert set(excluded.index) == {16, 17}
+    assert 16 not in allowed.index
+    assert 17 not in allowed.index
+
+
+def test_exclude_reserved_transitive():
+    df = make_dataset()
+    reserved = df.iloc[[0]].copy()
+
+    allowed, excluded = exclude_reserved_groups(
+        df, reserved
+    )
+
+    assert set(excluded.index) == {10, 11, 12}
+    assert 13 in allowed.index
+
+
+def test_exclude_reserved_normalization():
+    df = make_dataset()
+
+    reserved = pd.DataFrame({
+        "Num_identification_SNPC": [" S1 "],
+        "Code_agence": [" 1 "],
+        "Numero_de_projet": [""]
+    })
+
+    allowed, excluded = exclude_reserved_groups(
+        df, reserved
+    )
+
+    assert set(excluded.index) == {10, 11, 12}
+
+
+def test_exclude_reserved_no_observation_loss():
+    df = make_dataset()
+    reserved = df.iloc[[0]].copy()
+
+    allowed, excluded = exclude_reserved_groups(
+        df, reserved
+    )
+
+    assert len(allowed) + len(excluded) == len(df)
+    assert not set(allowed.index) & set(excluded.index)
+
+    assert set(allowed.index) == {
+        13, 14, 15, 16, 17
+    }
+
+    reconstructed = pd.concat(
+        [allowed, excluded]
+    ).sort_index()
+
+    pd.testing.assert_frame_equal(
+        reconstructed, df.sort_index()
+    )
+
+
+def test_exclude_reserved_empty_keys():
+    df = make_dataset()
+    reserved = df.iloc[0:0].copy()
+
+    with pytest.raises(ValueError):
+        exclude_reserved_groups(df, reserved)

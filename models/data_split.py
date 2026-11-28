@@ -63,3 +63,60 @@ def grouped_train_test_split(
    )
 
    return train_idx, test_idx
+
+
+def exclude_reserved_groups(df, reserved_keys):
+
+    key_cols = [
+        "Num_identification_SNPC",
+        "Code_agence",
+        "Numero_de_projet"
+    ]
+
+    if reserved_keys.empty:
+        raise ValueError(
+            "Les cles reservees sont vides"
+        )
+
+    current_keys = df[key_cols].copy()
+    reference_keys = reserved_keys[key_cols].copy()
+
+    for keys in (current_keys, reference_keys):
+        for col in key_cols:
+            keys[col] = keys[col].astype("string")
+            keys[col] = keys[col].str.strip()
+            keys[col] = keys[col].replace("", pd.NA)
+
+    combined_keys = pd.concat(
+        [current_keys, reference_keys],
+        ignore_index=True
+    )
+
+    groups = build_groups(combined_keys)
+
+    n_current = len(df)
+
+    reserved_groups = set(
+        groups.iloc[n_current:]
+    )
+
+    excluded_mask = (
+        groups.iloc[:n_current]
+        .isin(reserved_groups)
+        .to_numpy()
+    )
+
+    allowed_df = df.iloc[
+        ~excluded_mask
+    ].copy()
+
+    excluded_df = df.iloc[
+        excluded_mask
+    ].copy()
+
+    print("\n=== Exclusion des groupes reserves ===")
+    print("Observations initiales :", len(df))
+    print("Observations autorisees :", len(allowed_df))
+    print("Observations exclues :", len(excluded_df))
+
+    return allowed_df, excluded_df
