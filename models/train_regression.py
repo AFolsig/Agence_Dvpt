@@ -11,6 +11,7 @@ import joblib
 from models.reference_data import load_reference_data
 from models.data_split import exclude_reserved_groups
 from sklearn.ensemble import RandomForestRegressor
+from sklearn.dummy import DummyRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import OneHotEncoder
@@ -289,6 +290,39 @@ def train_model():
            raise RuntimeError(
                f"Erreur de traçabilité MLflow : {e}"
            ) from e
+
+
+       print("\n=== BENCHMARK NAIF ===")
+
+       for strategy in ["mean", "median"]:
+           dummy = DummyRegressor(
+               strategy=strategy
+           )
+
+           dummy.fit(X_train, y_train)
+           dummy_pred = dummy.predict(X_test)
+
+           dummy_mae = mean_absolute_error(
+               y_test, dummy_pred
+           )
+
+           dummy_r2 = r2_score(
+               y_test, dummy_pred
+           )
+
+           print(f"\nDummy {strategy}")
+           print(f"MAE : {dummy_mae:.3f}")
+           print(f"R2 : {dummy_r2:.3f}")
+
+           mlflow.log_metric(
+               f"dummy_{strategy}_mae",
+               dummy_mae
+           )
+
+           mlflow.log_metric(
+               f"dummy_{strategy}_r2",
+               dummy_r2
+           )
 
        
        model.fit(X_train, y_train)
