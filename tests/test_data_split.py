@@ -182,3 +182,57 @@ def test_exclude_reserved_empty_keys():
 
     with pytest.raises(ValueError):
         exclude_reserved_groups(df, reserved)
+
+
+def test_build_groups_normalizes_snpc():
+    df = pd.DataFrame({
+        "Num_identification_SNPC": [
+            12345, "12345", " 12345 "
+        ],
+        "Code_agence": [1, 2, 3],
+        "Numero_de_projet": [None, None, None]
+    })
+
+    groups = build_groups(df)
+
+    assert groups.nunique() == 1
+
+
+def test_build_groups_normalizes_agency_project():
+    df = pd.DataFrame({
+        "Num_identification_SNPC": ["S1", "S2", "S3"],
+        "Code_agence": [1, "1", " 1 "],
+        "Numero_de_projet": ["P1", " P1", "P1 "]
+    })
+
+    groups = build_groups(df)
+
+    assert groups.nunique() == 1
+
+
+def test_build_groups_ignores_empty_snpc():
+    df = pd.DataFrame({
+        "Num_identification_SNPC": [
+            "", "", "   ", None
+        ],
+        "Code_agence": [1, 1, 1, 1],
+        "Numero_de_projet": [None, None, None, None]
+    })
+
+    groups = build_groups(df)
+
+    assert groups.nunique() == 4
+
+
+def test_build_groups_ignores_empty_project():
+    df = pd.DataFrame({
+        "Num_identification_SNPC": [
+            "S1", "S2", "S3", "S4"
+        ],
+        "Code_agence": [1, 1, 1, 1],
+        "Numero_de_projet": ["", "", "   ", None]
+    })
+
+    groups = build_groups(df)
+
+    assert groups.nunique() == 4

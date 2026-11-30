@@ -4,6 +4,19 @@ from sklearn.model_selection import GroupShuffleSplit
 
 def build_groups(df):
 
+   key_cols = [
+       "Num_identification_SNPC",
+       "Code_agence",
+       "Numero_de_projet"
+   ]
+
+   df = df.copy()
+
+   for col in key_cols:
+       df[col] = df[col].astype("string")
+       df[col] = df[col].str.strip()
+       df[col] = df[col].replace("", pd.NA)
+
    parent = list(range(len(df)))
 
    def find(x):
