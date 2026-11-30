@@ -9,7 +9,14 @@ import os
 import joblib
 
 from models.reference_data import load_reference_data
-from models.data_split import exclude_reserved_groups
+from models.data_split import (
+    exclude_reserved_groups,
+    build_groups
+)
+from sklearn.model_selection import (
+    GroupKFold,
+    cross_validate
+)
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.dummy import DummyRegressor
 from sklearn.pipeline import Pipeline
@@ -169,6 +176,27 @@ def train_model():
    X_train = X.copy()
    y_train = y.copy()
 
+
+   # Groupes pour la validation interne
+   train_groups = build_groups(df)
+
+   if not train_groups.index.equals(X_train.index):
+       raise RuntimeError(
+           "Index des groupes non alignés avec X_train"
+       )
+
+   if train_groups.nunique() < 5:
+       raise RuntimeError(
+           "Nombre de groupes insuffisant pour GroupKFold"
+       )
+
+   print("\n=== GROUPES DE VALIDATION INTERNE ===")
+   print("Observations :", len(train_groups))
+   print("Groupes uniques :", train_groups.nunique())
+   print("Taille maximale :", train_groups.value_counts().max())
+
+   cv = GroupKFold(n_splits=5)
+
    # Évaluation sur le référentiel fixe
    X_test = reference_df[features].copy()
    y_test = reference_df[target].copy()
@@ -323,6 +351,54 @@ def train_model():
                f"dummy_{strategy}_r2",
                dummy_r2
            )
+
+
+       # Validation croisée interne par groupes
+       if EXPERIMENTAL_MODE:
+           print("\n=== VALIDATION CROISEE GROUPKFOLD ===")
+
+           cv_results = cross_validate(
+               model,
+               X_train,
+               y_train,
+               groups=train_groups,
+               cv=cv,
+               scoring={
+                   "mae": "neg_mean_absolute_error",
+                   "r2": "r2"
+               },
+               n_jobs=1,
+               return_train_score=False,
+               error_score="raise"
+           )
+
+           cv_mae = -cv_results["test_mae"]
+           cv_r2 = cv_results["test_r2"]
+
+           for i in range(len(cv_mae)):
+               print(
+                   f"Fold {i + 1} : "
+                   f"MAE = {cv_mae[i]:.3f}, "
+                   f"R2 = {cv_r2[i]:.3f}"
+               )
+
+           print(f"MAE moyenne : {cv_mae.mean():.3f}")
+           print(f"MAE ecart-type : {cv_mae.std():.3f}")
+           print(f"R2 moyen : {cv_r2.mean():.3f}")
+           print(f"R2 ecart-type : {cv_r2.std():.3f}")
+
+           mlflow.log_param("cv_strategy", "GroupKFold")
+           mlflow.log_param("cv_n_splits", 5)
+           mlflow.log_param(
+               "cv_n_groups", train_groups.nunique()
+           )
+
+           mlflow.log_metrics({
+               "cv_mae_mean": float(cv_mae.mean()),
+               "cv_mae_std": float(cv_mae.std()),
+               "cv_r2_mean": float(cv_r2.mean()),
+               "cv_r2_std": float(cv_r2.std())
+           })
 
        
        model.fit(X_train, y_train)
