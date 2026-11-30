@@ -7,8 +7,9 @@ import mlflow.sklearn
 from mlflow.tracking import MlflowClient
 import os
 import joblib
-import pandas as pd
-from models.data_split import grouped_train_test_split
+
+from models.reference_data import load_reference_data
+from models.data_split import exclude_reserved_groups
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
@@ -76,6 +77,34 @@ def train_model():
 
    print("Observations après filtrage :", len(df))
 
+   # Chargement du référentiel fixe
+   reference_df, reserved_keys, reference_metadata = (
+       load_reference_data()
+   )
+
+   # Harmonisation des colonnes du référentiel
+   reference_df = reference_df.rename(columns={
+       "Engagements_(K_EUR)": "Engagements (K EUR)",
+       "Nature_de_l'activite": "Nature de l'activité",
+       "Pays_beneficiaire": "Pays bénéficiaire",
+       "Type_de_financement": "Type de financement",
+       "Canal_de_transfert": "Canal de transfert"
+   })
+
+   # Exclusion des groupes réservés
+   df, excluded_df = exclude_reserved_groups(
+       df,
+       reserved_keys
+   )
+
+   print("Observations exclues :", len(excluded_df))
+   print("Observations autorisées :", len(df))
+
+   if df.empty:
+       raise RuntimeError(
+           "Aucune observation disponible pour l'entraînement"
+       )
+
    y = df[target]
 
    categorical_features = [
@@ -93,13 +122,20 @@ def train_model():
    ]
    features = categorical_features + numeric_features
 
-   for col in categorical_features:
-       df[col] = df[col].astype("object").fillna(
-           "Non renseigné"
-       ).astype(str)
+   # Prétraitement commun train et référentiel fixe
+   for dataset in (df, reference_df):
+       for col in categorical_features:
+           dataset[col] = dataset[col].astype(
+               "object"
+           ).fillna(
+               "Non renseigné"
+           ).astype(str)
 
-   for col in numeric_features:
-       df[col] = pd.to_numeric(df[col], errors="coerce")
+       for col in numeric_features:
+           dataset[col] = pd.to_numeric(
+               dataset[col],
+               errors="coerce"
+           )
   
 
    X = df[features]
@@ -128,16 +164,13 @@ def train_model():
        check_inverse=True
    )
 
-   train_idx, test_idx = grouped_train_test_split(
-       df,
-       test_size=0.2,
-       random_state=42
-   )
+   # Entraînement sur les données autorisées
+   X_train = X.copy()
+   y_train = y.copy()
 
-   X_train = X.iloc[train_idx]
-   X_test = X.iloc[test_idx]
-   y_train = y.iloc[train_idx]
-   y_test = y.iloc[test_idx]
+   # Évaluation sur le référentiel fixe
+   X_test = reference_df[features].copy()
+   y_test = reference_df[target].copy()
 
    print("\n=== Distribution de la cible ===")
 
@@ -198,10 +231,56 @@ def train_model():
            mlflow.log_param("dataset_rows", len(df))
            mlflow.log_param("train_rows", len(X_train))
            mlflow.log_param("test_rows", len(X_test))
-           mlflow.log_param("split_strategy", "GroupShuffleSplit")
-           mlflow.log_param("grouping_strategy", "SNPC_agency_project")
-           mlflow.log_param("test_size", 0.2)
-           mlflow.log_param("random_state", 42)
+           mlflow.log_param(
+               "split_strategy", "fixed_reference"
+           )
+           mlflow.log_param(
+               "grouping_strategy",
+               reference_metadata["grouping_strategy"]
+           )
+           mlflow.log_param(
+               "reference_split_strategy",
+               reference_metadata["split_strategy"]
+           )
+           mlflow.log_param(
+               "reference_test_size",
+               reference_metadata["test_size"]
+           )
+           mlflow.log_param(
+               "reference_random_state",
+               reference_metadata["random_state"]
+           )
+           mlflow.log_param(
+               "reference_rows",
+               reference_metadata["reference_rows"]
+           )
+           mlflow.log_param(
+               "reference_columns",
+               reference_metadata["reference_columns"]
+           )
+           mlflow.log_param(
+               "reserved_keys",
+               reference_metadata["reserved_keys"]
+           )
+           mlflow.log_param(
+               "excluded_rows", len(excluded_df)
+           )
+           mlflow.set_tag(
+               "reference_version",
+               reference_metadata["reference_version"]
+           )
+           mlflow.set_tag(
+               "reference_test_sha256",
+               reference_metadata["test_sha256"]
+           )
+           mlflow.set_tag(
+               "reference_group_keys_sha256",
+               reference_metadata["group_keys_sha256"]
+           )
+           mlflow.log_param(
+               "target_filter",
+               reference_metadata["target_filter"]
+           )
            mlflow.log_param("genre_encoding", "categorical")
            mlflow.log_param("genre_missing_strategy", "Non renseigné")
            mlflow.log_param("experimental_mode", EXPERIMENTAL_MODE)
@@ -262,18 +341,24 @@ def train_model():
            raise RuntimeError(
                "Impossible de récupérer la MAE du champion MLflow"
            ) from e
-       champion_test_version = champion_run.data.tags.get(
-           "test_dataset_version"
-       )
+       # Comparabilite sur le referentiel fixe
+       champion_tags = champion_run.data.tags
+       champion_params = champion_run.data.params
 
        comparable_datasets = (
-           bool(champion_test_version)
-           and champion_test_version == test_dataset_version
-           and champion_run.data.params.get("split_strategy")
-           == "GroupShuffleSplit"
-           and champion_run.data.params.get("grouping_strategy")
-           == "SNPC_agency_project"
-           and champion_run.data.params.get("test_rows")
+           champion_params.get("split_strategy")
+           == "fixed_reference"
+           and champion_tags.get("reference_version")
+           == reference_metadata["reference_version"]
+           and champion_tags.get("reference_test_sha256")
+           == reference_metadata["test_sha256"]
+           and champion_tags.get("reference_group_keys_sha256")
+           == reference_metadata["group_keys_sha256"]
+           and champion_params.get("grouping_strategy")
+           == reference_metadata["grouping_strategy"]
+           and champion_params.get("target_filter")
+           == reference_metadata["target_filter"]
+           and champion_params.get("test_rows")
            == str(len(X_test))
        )
 
