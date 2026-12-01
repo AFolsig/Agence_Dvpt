@@ -408,6 +408,56 @@ def train_model():
        r2 = r2_score(y_test, y_pred)
        mae = mean_absolute_error(y_test, y_pred)
 
+
+       # Diagnostic des erreurs de prediction
+       if EXPERIMENTAL_MODE:
+           errors = pd.DataFrame({
+               "actual": y_test.to_numpy(),
+               "predicted": y_pred
+           })
+
+           errors["absolute_error"] = (
+               errors["actual"] - errors["predicted"]
+           ).abs()
+
+           errors["squared_error"] = (
+               errors["absolute_error"] ** 2
+           )
+
+           errors = errors.sort_values(
+               "squared_error",
+               ascending=False
+           )
+
+           total_sse = errors["squared_error"].sum()
+
+           print("\n=== DIAGNOSTIC DES ERREURS ===")
+
+           print("\nTop 20 erreurs quadratiques :")
+           print(errors.head(20).to_string(index=False))
+
+           for n in [1, 5, 10, 20, 100]:
+               contribution = (
+                   100 * errors.head(n)["squared_error"].sum()
+                   / total_sse
+                   if total_sse > 0 else 0.0
+               )
+
+               print(
+                   f"Top {n} : {contribution:.2f}% "
+                   "de l'erreur quadratique totale"
+               )
+
+               mlflow.log_metric(
+                   f"top_{n}_sse_pct",
+                   float(contribution)
+               )
+
+           mlflow.log_text(
+               errors.head(100).to_csv(index=False),
+               "diagnostics/top_100_errors.csv"
+           )
+
        metrics = {
            "r2": round(r2, 3),
            "mae": round(mae, 3)
