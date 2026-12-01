@@ -369,11 +369,104 @@ def train_model():
                },
                n_jobs=1,
                return_train_score=False,
+               return_estimator=True,
+               return_indices=True,
                error_score="raise"
            )
 
            cv_mae = -cv_results["test_mae"]
            cv_r2 = cv_results["test_r2"]
+
+
+           # Construction des predictions OOF
+           oof_pred = np.full(len(y_train), np.nan)
+           oof_counts = np.zeros(len(y_train), dtype=int)
+
+           for estimator, val_idx in zip(
+               cv_results["estimator"],
+               cv_results["indices"]["test"]
+           ):
+               oof_pred[val_idx] = estimator.predict(
+                   X_train.iloc[val_idx]
+               )
+               oof_counts[val_idx] += 1
+
+           if not np.all(oof_counts == 1):
+               raise ValueError(
+                   "Couverture OOF incorrecte"
+               )
+
+           if not np.isfinite(oof_pred).all():
+               raise ValueError(
+                   "Predictions OOF non valides"
+               )
+
+           oof_mae = mean_absolute_error(
+               y_train, oof_pred
+           )
+
+           oof_r2 = r2_score(y_train, oof_pred)
+
+           print("\n=== PREDICTIONS OOF ===")
+           print(f"Observations OOF : {len(oof_pred)}")
+           print(f"MAE OOF : {oof_mae:.3f}")
+           print(f"R2 OOF : {oof_r2:.3f}")
+
+           mlflow.log_metrics({
+               "oof_mae": float(oof_mae),
+               "oof_r2": float(oof_r2)
+           })
+
+
+           # Diagnostic des erreurs OOF
+           oof_errors = pd.DataFrame({
+               "actual": np.asarray(y_train),
+               "predicted": oof_pred
+           })
+
+           oof_errors["absolute_error"] = (
+               oof_errors["actual"]
+               - oof_errors["predicted"]
+           ).abs()
+
+           oof_errors["squared_error"] = (
+               oof_errors["absolute_error"] ** 2
+           )
+
+           oof_errors = oof_errors.sort_values(
+               "squared_error",
+               ascending=False
+           )
+
+           oof_total_sse = (
+               oof_errors["squared_error"].sum()
+           )
+
+           print("\n=== DIAGNOSTIC ERREURS OOF ===")
+           print(oof_errors.head(20).to_string(index=False))
+
+           for k in [1, 5, 10, 20, 100]:
+               pct = (
+                   100
+                   * oof_errors["squared_error"].head(k).sum()
+                   / oof_total_sse
+                   if oof_total_sse > 0 else 0.0
+               )
+
+               print(
+                   f"OOF Top {k} : {pct:.2f}% "
+                   "de l'erreur quadratique totale"
+               )
+
+               mlflow.log_metric(
+                   f"oof_top_{k}_sse_pct",
+                   float(pct)
+               )
+
+           mlflow.log_text(
+               oof_errors.head(100).to_csv(index=False),
+               "diagnostics/oof_top_100_errors.csv"
+           )
 
            for i in range(len(cv_mae)):
                print(
