@@ -424,6 +424,27 @@ def train_model():
                "predicted": oof_pred
            })
 
+
+           # Enrichissement des diagnostics OOF
+           for col in features:
+               oof_errors[col] = X_train[col].to_numpy()
+
+           diagnostic_columns = [
+               "Annee_de_declaration",
+               "Num_identification_SNPC",
+               "Code_agence"
+           ]
+
+           for col in diagnostic_columns:
+               if col in df.columns:
+                   oof_errors[col] = df.loc[
+                       X_train.index, col
+                   ].to_numpy()
+
+           oof_errors["validation_group"] = (
+               train_groups.to_numpy()
+           )
+
            oof_errors["absolute_error"] = (
                oof_errors["actual"]
                - oof_errors["predicted"]
