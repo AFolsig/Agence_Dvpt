@@ -489,6 +489,12 @@ def train_model():
                "diagnostics/oof_top_100_errors.csv"
            )
 
+
+           mlflow.log_text(
+               oof_errors.to_csv(index=False),
+               "diagnostics/oof_predictions.csv"
+           )
+
            for i in range(len(cv_mae)):
                print(
                    f"Fold {i + 1} : "
