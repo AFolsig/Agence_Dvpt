@@ -6,9 +6,16 @@ import mlflow
 import mlflow.sklearn
 from mlflow.tracking import MlflowClient
 import os
-import joblib
 
 from models.reference_data import load_reference_data
+from models.preprocessing import (
+    TARGET,
+    CATEGORICAL_FEATURES,
+    NUMERIC_FEATURES,
+    FEATURES,
+    harmonize_columns,
+    prepare_features
+)
 from models.data_split import (
     exclude_reserved_groups,
     build_groups
@@ -29,7 +36,6 @@ import numpy as np
 from sklearn.compose import TransformedTargetRegressor
 
 DATA_PATH = "data/processed/apd_ml_ready.csv"
-MODEL_PATH = "models/modele_regression_rf.pkl"
 
 EXPERIMENTAL_MODE = True
 
@@ -67,15 +73,9 @@ def train_model():
 
    df = pd.read_sql(query, engine)
 
-   df = df.rename(columns={
-       "Engagements_(K_EUR)": "Engagements (K EUR)",
-       "Nature_de_l'activite": "Nature de l'activité",
-       "Pays_beneficiaire": "Pays bénéficiaire",
-       "Type_de_financement": "Type de financement",
-       "Canal_de_transfert": "Canal de transfert"
-   })
+   df = harmonize_columns(df)
 
-   target = "Engagements (K EUR)"
+   target = TARGET
 
    df[target] = pd.to_numeric(df[target], errors="coerce")
    df = df.dropna(subset=[target])
@@ -91,13 +91,7 @@ def train_model():
    )
 
    # Harmonisation des colonnes du référentiel
-   reference_df = reference_df.rename(columns={
-       "Engagements_(K_EUR)": "Engagements (K EUR)",
-       "Nature_de_l'activite": "Nature de l'activité",
-       "Pays_beneficiaire": "Pays bénéficiaire",
-       "Type_de_financement": "Type de financement",
-       "Canal_de_transfert": "Canal de transfert"
-   })
+   reference_df = harmonize_columns(reference_df)
 
    # Exclusion des groupes réservés
    df, excluded_df = exclude_reserved_groups(
@@ -115,38 +109,12 @@ def train_model():
 
    y = df[target]
 
-   categorical_features = [
-       "Agence",
-       "Nature de l'activité",
-       "Pays bénéficiaire",
-       "Secteur",
-       "Type de financement",
-       "Canal de transfert",
-       "Genre"
-   ]
+   categorical_features = CATEGORICAL_FEATURES
+   numeric_features = NUMERIC_FEATURES
+   features = FEATURES
 
-   numeric_features = [
-       "nb_ODD"
-   ]
-   features = categorical_features + numeric_features
-
-   # Prétraitement commun train et référentiel fixe
-   for dataset in (df, reference_df):
-       for col in categorical_features:
-           dataset[col] = dataset[col].astype(
-               "object"
-           ).fillna(
-               "Non renseigné"
-           ).astype(str)
-
-       for col in numeric_features:
-           dataset[col] = pd.to_numeric(
-               dataset[col],
-               errors="coerce"
-           )
-  
-
-   X = df[features]
+   # Prétraitement des données d'entraînement
+   X = prepare_features(df)
 
    cat_cols = categorical_features
    num_cols = numeric_features
@@ -198,7 +166,7 @@ def train_model():
    cv = GroupKFold(n_splits=5)
 
    # Évaluation sur le référentiel fixe
-   X_test = reference_df[features].copy()
+   X_test = prepare_features(reference_df)
    y_test = reference_df[target].copy()
 
    print("\n=== Distribution de la cible ===")
@@ -673,11 +641,6 @@ def train_model():
            mlflow.set_tag("promotion", "not_promoted")
            promoted = False
 
-       if not EXPERIMENTAL_MODE and promoted:
-           os.makedirs("models", exist_ok=True)
-           joblib.dump(model, MODEL_PATH)
-
-           mlflow.log_artifact(MODEL_PATH)
 
        metrics["version"] = latest_version
        metrics["promoted"] = promoted
