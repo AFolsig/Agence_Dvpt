@@ -9,6 +9,8 @@ COLUMN_MAPPING = {
     "Pays_beneficiaire": "Pays bénéficiaire",
     "Type_de_financement": "Type de financement",
     "Canal_de_transfert": "Canal de transfert",
+    "Nature de l'activite": "Nature de l'activité",
+    "Pays beneficiaire": "Pays bénéficiaire",
 }
 
 CATEGORICAL_FEATURES = [
