@@ -36,3 +36,6 @@ airflow_postgres_backup.tar.gz
 
 # Fichiers de sauvegarde locaux
 *.bak
+
+# Verrou de remédiation MLOps
+reports/remediation.lock

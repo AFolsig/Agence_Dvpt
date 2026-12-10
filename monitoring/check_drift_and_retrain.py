@@ -1,3 +1,5 @@
+import fcntl
+from contextlib import contextmanager
 import argparse
 import hashlib
 import json
@@ -13,10 +15,33 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPORT_PATH = PROJECT_ROOT / "reports" / "data_drift_report.json"
 TRAIN_SCRIPT = PROJECT_ROOT / "models" / "train_regression.py"
 LOG_PATH = PROJECT_ROOT / "reports" / "drift_remediation_log.json"
+LOCK_PATH = PROJECT_ROOT / "reports" / "remediation.lock"
 
 # Le rapport affiche environ 5,71 % de colonnes en drift.
 # Un seuil de 5 % permet donc de déclencher la remédiation.
 DRIFT_THRESHOLD = 0.05
+@contextmanager
+def remediation_lock():
+    """Empêche les remédiations simultanées."""
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    with LOCK_PATH.open("a+") as lock_file:
+        try:
+            fcntl.flock(
+                lock_file.fileno(),
+                fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            yield False
+            return
+
+        try:
+            yield True
+        finally:
+            fcntl.flock(
+                lock_file.fileno(),
+                fcntl.LOCK_UN
+            )
 
 def get_report_hash() -> str:
     """Calcule une empreinte SHA-256 du rapport Evidently."""
@@ -176,6 +201,73 @@ def launch_retraining() -> None:
     print("✅ Réentraînement terminé avec succès.")
 
 
+def _run_remediation_unlocked(execute: bool = False) -> dict:
+    report = load_drift_report()
+    drift_information = extract_drift_information(report)
+
+    result = {
+        **drift_information,
+        "execute": execute,
+        "already_processed": report_already_processed(),
+        "retrained": False,
+    }
+
+    if not drift_information["drift_detected"]:
+        save_remediation_log(
+            drift_information,
+            action="Aucune action",
+            status="Drift non détecté",
+        )
+        result["status"] = "no_drift"
+        return result
+
+    if result["already_processed"]:
+        result["status"] = "already_processed"
+        return result
+
+    if not execute:
+        save_remediation_log(
+            drift_information,
+            action="Réentraînement simulé",
+            status="Drift détecté",
+        )
+        result["status"] = "simulation"
+        return result
+
+    try:
+        launch_retraining()
+
+        save_remediation_log(
+            drift_information,
+            action="Réentraînement exécuté",
+            status="Succès",
+        )
+
+        result["retrained"] = True
+        result["status"] = "success"
+        return result
+
+    except (FileNotFoundError, subprocess.CalledProcessError) as error:
+        save_remediation_log(
+            drift_information,
+            action="Réentraînement exécuté",
+            status=f"Échec : {error}",
+        )
+        raise
+
+def run_remediation(execute: bool = False) -> dict:
+    with remediation_lock() as acquired:
+        if not acquired:
+            return {
+                "execute": execute,
+                "retrained": False,
+                "status": "locked",
+                "message": "Une remédiation est déjà en cours.",
+            }
+
+        return _run_remediation_unlocked(execute=execute)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Détection du drift et remédiation du modèle APD."
@@ -189,65 +281,9 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    print("🔎 Analyse du rapport Evidently...")
+    result = run_remediation(execute=args.execute)
 
-    report = load_drift_report()
-    drift_information = extract_drift_information(report)
-
-    drift_share_percent = drift_information["drift_share"] * 100
-    threshold_percent = drift_information["threshold"] * 100
-
-    print(f"Colonnes en drift : {drift_information['drifted_columns']}")
-    print(f"Part de colonnes en drift : {drift_share_percent:.2f} %")
-    print(f"Seuil de remédiation : {threshold_percent:.2f} %")
-
-    if not drift_information["drift_detected"]:
-        print("\n✅ Aucun drift nécessitant une remédiation.")
-
-        save_remediation_log(
-            drift_information,
-            action="Aucune action",
-            status="Drift non détecté",
-        )
-        return
-
-    print("\n⚠️ Drift détecté : une remédiation est nécessaire.")
-
-    if not args.execute:
-        print(
-            "ℹ️ Mode simulation : aucun entraînement n'est lancé.\n"
-            "Pour lancer réellement le réentraînement :\n"
-            "python monitoring/check_drift_and_retrain.py --execute"
-        )
-
-        save_remediation_log(
-            drift_information,
-            action="Réentraînement simulé",
-            status="Drift détecté",
-        )
-        return
-
-    if report_already_processed():
-        print("\n✅ Ce rapport Evidently a déjà été traité avec succès.")
-        print("⏭️ Réentraînement ignoré : aucun nouveau modèle créé.")
-        return
-
-    try:
-        launch_retraining()
-
-        save_remediation_log(
-            drift_information,
-            action="Réentraînement exécuté",
-            status="Succès",
-        )
-
-    except (FileNotFoundError, subprocess.CalledProcessError) as error:
-        save_remediation_log(
-            drift_information,
-            action="Réentraînement exécuté",
-            status=f"Échec : {error}",
-        )
-        raise
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

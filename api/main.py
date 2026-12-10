@@ -15,6 +15,7 @@ from monitoring.check_drift_and_retrain import (
     load_drift_report,
     extract_drift_information,
     report_already_processed,
+    remediation_lock,
 )
 
 load_dotenv()
@@ -88,11 +89,19 @@ def drift_status():
 
 @app.post("/train", dependencies=[Depends(verify_api_key)])
 def train():
-    metrics = train_model()
-    return {
-        "message": "Modèle entraîné avec succès",
-        "metrics": metrics
-    }
+    with remediation_lock() as acquired:
+        if not acquired:
+            raise HTTPException(
+                status_code=409,
+                detail="Un entraînement ou une remédiation est déjà en cours."
+            )
+
+        metrics = train_model()
+
+        return {
+            "message": "Modèle entraîné avec succès",
+            "metrics": metrics
+        }
 
 @app.post("/collect", dependencies=[Depends(verify_api_key)])
 def collect():
