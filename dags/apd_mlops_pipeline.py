@@ -91,8 +91,14 @@ def verifier_drift():
     response.raise_for_status()
     resultat = response.json()
 
+    print("Statut du drift :", resultat)
+
+    if resultat["already_processed"]:
+        print("Drift déjà traité.")
+        return "aucun_reentrainement"
+
     if resultat["drift_detected"]:
-        print("Drift détecté : réentraînement nécessaire.")
+        print("Drift détecté : remédiation nécessaire.")
         return "entrainer_modele"
 
     print("Aucun drift nécessitant un réentraînement.")
@@ -136,7 +142,7 @@ with DAG(
     aucun_reentrainement = PythonOperator(
         task_id="aucun_reentrainement",
         python_callable=lambda: print(
-            "Aucun drift détecté : modèle conservé."
+            "Aucun réentraînement nécessaire : modèle conservé."
         ),
     )
 
