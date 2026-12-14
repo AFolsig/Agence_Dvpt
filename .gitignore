@@ -39,3 +39,10 @@ airflow_postgres_backup.tar.gz
 
 # Verrou de remédiation MLOps
 reports/remediation.lock
+
+# Rapports de monitoring réel et simulation
+reports/**/data_drift_report.html
+reports/**/data_drift_report.json
+reports/**/drift_remediation_log.json
+reports/**/drift_remediation_log.json.tmp
+reports/**/remediation.lock

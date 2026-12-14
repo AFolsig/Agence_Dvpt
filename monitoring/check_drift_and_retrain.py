@@ -12,14 +12,39 @@ from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-REPORT_PATH = PROJECT_ROOT / "reports" / "data_drift_report.json"
-TRAIN_SCRIPT = PROJECT_ROOT / "models" / "train_regression.py"
-LOG_PATH = PROJECT_ROOT / "reports" / "drift_remediation_log.json"
-LOCK_PATH = PROJECT_ROOT / "reports" / "remediation.lock"
+REPORTS_DIR = PROJECT_ROOT / "reports"
 
-# Le rapport affiche environ 5,71 % de colonnes en drift.
-# Un seuil de 5 % permet donc de déclencher la remédiation.
-DRIFT_THRESHOLD = 0.05
+REPORT_PATH = REPORTS_DIR / "reel" / "data_drift_report.json"
+
+TRAIN_SCRIPT = PROJECT_ROOT / "models" / "train_regression.py"
+
+LOG_PATH = REPORTS_DIR / "reel" / "drift_remediation_log.json"
+
+LOCK_PATH = REPORTS_DIR / "remediation.lock"
+
+# Seuil d'alerte : au moins une variable en drift.
+ALERT_THRESHOLD = 0.125
+
+# Seuil de réentraînement : 50 % des variables.
+DRIFT_THRESHOLD = 0.50
+
+
+def configure_mode(mode: str = "reel") -> None:
+    """Configure les chemins selon le mode de monitoring."""
+    global REPORT_PATH, LOG_PATH
+
+    if mode not in ("reel", "simulation"):
+        raise ValueError(f"Mode invalide : {mode}")
+
+    REPORT_PATH = (
+        REPORTS_DIR / mode / "data_drift_report.json"
+    )
+
+    LOG_PATH = (
+        REPORTS_DIR / mode / "drift_remediation_log.json"
+    )
+
+
 @contextmanager
 def remediation_lock():
     """Empêche les remédiations simultanées."""
@@ -107,22 +132,30 @@ def extract_drift_information(report: dict) -> dict:
 
             break
 
-    # Décision globale d'Evidently :
-    # drift si la part de colonnes affectées dépasse son seuil.
+    # Décision globale d'Evidently
     dataset_drift = drift_share >= evidently_threshold
 
-    # Règle personnalisée du projet :
-    # remédiation dès que la part des colonnes en drift atteint 5 %.
-    custom_drift_detected = drift_share >= DRIFT_THRESHOLD
+    # Politique de monitoring du projet APD
+    alert_detected = drift_share >= ALERT_THRESHOLD
+    retraining_required = drift_share >= DRIFT_THRESHOLD
 
-    drift_detected = dataset_drift or custom_drift_detected
+    if retraining_required:
+        severity = "critical"
+    elif alert_detected:
+        severity = "warning"
+    else:
+        severity = "normal"
 
     return {
         "dataset_drift_evidently": dataset_drift,
         "drift_share": drift_share,
         "drifted_columns": drifted_columns,
+        "alert_threshold": ALERT_THRESHOLD,
         "threshold": DRIFT_THRESHOLD,
-        "drift_detected": drift_detected,
+        "alert_detected": alert_detected,
+        "drift_detected": retraining_required,
+        "retraining_required": retraining_required,
+        "severity": severity,
     }
 
 
@@ -147,19 +180,29 @@ def save_remediation_log(
     history = []
 
     if LOG_PATH.exists():
-        try:
-            with LOG_PATH.open("r", encoding="utf-8") as file:
-                existing_content = json.load(file)
+       with LOG_PATH.open("r", encoding="utf-8") as file:
+           existing_content = json.load(file)
 
-            if isinstance(existing_content, list):
-                history = existing_content
-        except (json.JSONDecodeError, OSError):
-            history = []
+       if not isinstance(existing_content, list):
+           raise ValueError(
+               "Historique des remediations invalide."
+           )
+
+       history = existing_content
 
     history.append(log_entry)
 
-    with LOG_PATH.open("w", encoding="utf-8") as file:
-        json.dump(history, file, ensure_ascii=False, indent=2)
+    temp_path = LOG_PATH.with_suffix(".json.tmp")
+
+    try:
+       with temp_path.open("w", encoding="utf-8") as file:
+           json.dump(history, file, ensure_ascii=False, indent=2)
+
+       temp_path.replace(LOG_PATH)
+
+    finally:
+       if temp_path.exists():
+           temp_path.unlink()
 def report_already_processed() -> bool:
     """Vérifie si ce rapport a déjà déclenché un entraînement réussi."""
 
@@ -212,14 +255,32 @@ def _run_remediation_unlocked(execute: bool = False) -> dict:
         "retrained": False,
     }
 
-    if not drift_information["drift_detected"]:
-        save_remediation_log(
-            drift_information,
-            action="Aucune action",
-            status="Drift non détecté",
-        )
-        result["status"] = "no_drift"
-        return result
+    if not drift_information["alert_detected"]:
+       save_remediation_log(
+           drift_information,
+           action="Aucune action",
+           status="Drift non détecté",
+       )
+       result["status"] = "no_drift"
+       return result
+
+    if not drift_information["retraining_required"]:
+       save_remediation_log(
+           drift_information,
+           action="Alerte monitoring",
+           status="Warning",
+       )
+       result["status"] = "warning"
+       return result
+
+    if REPORT_PATH.parent.name != "reel":
+       save_remediation_log(
+           drift_information,
+           action="Réentraînement interdit",
+           status="Mode simulation",
+       )
+       result["status"] = "simulation_blocked"
+       return result
 
     if result["already_processed"]:
         result["status"] = "already_processed"
@@ -269,22 +330,30 @@ def run_remediation(execute: bool = False) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Détection du drift et remédiation du modèle APD."
-    )
+   parser = argparse.ArgumentParser(
+       description="Detection du drift et remediation APD."
+   )
 
-    parser.add_argument(
-        "--execute",
-        action="store_true",
-        help="Lance réellement le réentraînement si un drift est détecté.",
-    )
+   parser.add_argument(
+       "--execute",
+       action="store_true",
+       help="Lance reellement le reentrainement."
+   )
 
-    args = parser.parse_args()
+   parser.add_argument(
+       "--mode",
+       choices=["reel", "simulation"],
+       default="reel",
+       help="Mode de monitoring."
+   )
 
-    result = run_remediation(execute=args.execute)
+   args = parser.parse_args()
+   configure_mode(args.mode)
 
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+   result = run_remediation(execute=args.execute)
+
+   print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+   main()

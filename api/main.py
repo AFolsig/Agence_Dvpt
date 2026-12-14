@@ -16,6 +16,7 @@ from monitoring.check_drift_and_retrain import (
     extract_drift_information,
     report_already_processed,
     remediation_lock,
+    run_remediation,
 )
 
 load_dotenv()
@@ -32,7 +33,12 @@ app = FastAPI(
    version="1.0"
 )
 
-API_KEY = os.getenv("API_KEY", "apd-secret-key")
+API_KEY = os.getenv("API_KEY")
+
+if not API_KEY:
+    raise RuntimeError(
+        "La variable API_KEY est manquante."
+    )
 
 def verify_api_key(x_api_key: str = Header(None)):
    if x_api_key != API_KEY:
@@ -86,6 +92,18 @@ def drift_status():
         "threshold": info["threshold"],
         "already_processed": report_already_processed()
     }
+
+@app.post("/remediate", dependencies=[Depends(verify_api_key)])
+def remediate(execute: bool = False):
+    result = run_remediation(execute=execute)
+
+    if result["status"] == "locked":
+        raise HTTPException(
+            status_code=409,
+            detail="Un entraînement ou une remédiation est déjà en cours."
+        )
+
+    return result
 
 @app.post("/train", dependencies=[Depends(verify_api_key)])
 def train():

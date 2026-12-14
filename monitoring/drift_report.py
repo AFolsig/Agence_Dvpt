@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 import pandas as pd
@@ -5,31 +6,57 @@ from evidently import Report
 from evidently.presets import DataDriftPreset
 
 
-REPORTS_DIR = Path("reports")
-REFERENCE_PATH = REPORTS_DIR / "reference_data.csv"
-CURRENT_PATH = REPORTS_DIR / "current_data.csv"
-HTML_REPORT_PATH = REPORTS_DIR / "data_drift_report.html"
-JSON_REPORT_PATH = REPORTS_DIR / "data_drift_report.json"
+BASE_DIR = Path(__file__).resolve().parents[1]
+REPORTS_DIR = BASE_DIR / "reports"
 
 
-def generate_drift_report() -> None:
-   """Compare les données de référence et courantes avec Evidently."""
+def generate_drift_report(mode="reel") -> None:
+   """Compare les données avec Evidently."""
 
-   if not REFERENCE_PATH.exists():
+   if mode not in ("reel", "simulation"):
+       raise ValueError(f"Mode invalide : {mode}")
+
+   output_dir = REPORTS_DIR / mode
+
+   reference_path = output_dir / "reference_data.csv"
+   current_path = output_dir / "current_data.csv"
+
+   html_report_path = output_dir / "data_drift_report.html"
+   json_report_path = output_dir / "data_drift_report.json"
+
+   print(f"Mode de monitoring : {mode}")
+
+   if not reference_path.exists():
        raise FileNotFoundError(
-           f"Fichier de référence introuvable : {REFERENCE_PATH}"
+           f"Référence introuvable : {reference_path}"
        )
 
-   if not CURRENT_PATH.exists():
+   if not current_path.exists():
        raise FileNotFoundError(
-           f"Fichier courant introuvable : {CURRENT_PATH}"
+           f"Données courantes introuvables : {current_path}"
        )
 
-   reference_data = pd.read_csv(REFERENCE_PATH)
-   current_data = pd.read_csv(CURRENT_PATH)
+   reference_data = pd.read_csv(reference_path)
+   current_data = pd.read_csv(current_path)
 
    print(f"Reference : {reference_data.shape}")
-   print(f"Current   : {current_data.shape}")
+   print(f"Current : {current_data.shape}")
+
+   if reference_data.empty or current_data.empty:
+       raise ValueError("Un jeu de données est vide.")
+
+   if not reference_data.columns.equals(current_data.columns):
+       raise ValueError("Les colonnes sont différentes.")
+
+   if reference_data.isna().any().any():
+       raise ValueError("NaN dans les données de référence.")
+
+   if current_data.isna().any().any():
+       raise ValueError("NaN dans les données courantes.")
+
+   print("Colonnes identiques : True")
+   print("NaN reference : 0")
+   print("NaN current : 0")
 
    report = Report(
        [
@@ -42,19 +69,29 @@ def generate_drift_report() -> None:
        current_data=current_data,
    )
 
-   snapshot.save_html(str(HTML_REPORT_PATH))
-   snapshot.save_json(str(JSON_REPORT_PATH))
+   snapshot.save_html(str(html_report_path))
+   snapshot.save_json(str(json_report_path))
 
-   print(f"HTML existe après sauvegarde : {HTML_REPORT_PATH.exists()}")
-   print(f"JSON existe après sauvegarde : {JSON_REPORT_PATH.exists()}")
-
-   print("HTML existe :", HTML_REPORT_PATH.exists())
-   print("JSON existe :", JSON_REPORT_PATH.exists())
+   print("HTML existe :", html_report_path.exists())
+   print("JSON existe :", json_report_path.exists())
 
    print("Rapport Evidently généré avec succès.")
-   print(f"Rapport HTML : {HTML_REPORT_PATH}")
-   print(f"Rapport JSON : {JSON_REPORT_PATH}")
+   print(f"Rapport HTML : {html_report_path}")
+   print(f"Rapport JSON : {json_report_path}")
 
 
 if __name__ == "__main__":
-   generate_drift_report()
+
+   parser = argparse.ArgumentParser(
+       description="Détection du drift avec Evidently"
+   )
+
+   parser.add_argument(
+       "--mode",
+       choices=["reel", "simulation"],
+       default="reel"
+   )
+
+   args = parser.parse_args()
+
+   generate_drift_report(args.mode)

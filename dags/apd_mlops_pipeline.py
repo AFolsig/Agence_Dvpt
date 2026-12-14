@@ -6,6 +6,8 @@ from airflow.operators.python import PythonOperator, BranchPythonOperator
 import os
 import requests
 
+from airflow.exceptions import AirflowSkipException
+
 API_URL = "http://host.docker.internal:8000"
 
 
@@ -36,13 +38,34 @@ def entrainer_modele():
     api_key = os.environ["API_KEY"]
 
     response = requests.post(
-        f"{API_URL}/train",
+        f"{API_URL}/remediate",
+        params={"execute": True},
         headers={"X-API-Key": api_key},
         timeout=1800
     )
 
+    if response.status_code == 409:
+        raise AirflowSkipException(
+            "Un entraînement ou une remédiation "
+            "est déjà en cours."
+        )
+
     response.raise_for_status()
-    print("Entraînement APD terminé :", response.json())
+    resultat = response.json()
+
+    print("Résultat de la remédiation APD :", resultat)
+
+    if resultat["status"] in (
+        "already_processed", "no_drift"
+    ):
+        raise AirflowSkipException(
+            "Aucun réentraînement nécessaire."
+        )
+
+    if resultat["status"] != "success":
+        raise RuntimeError(
+            f"Statut inattendu : {resultat['status']}"
+        )
 
 def generer_rapport_drift():
     api_key = os.environ["API_KEY"]
@@ -81,6 +104,7 @@ with DAG(
     start_date=datetime(2026, 11, 1),
     schedule_interval=None,
     catchup=False,
+    max_active_runs=1,
     tags=["APD", "MLOps"],
 ) as dag:
 
@@ -99,6 +123,7 @@ with DAG(
     entrainement = PythonOperator(
         task_id="entrainer_modele",
         python_callable=entrainer_modele,
+        retries=0,
     )
     rapport_drift = PythonOperator(
         task_id="generer_rapport_drift",
