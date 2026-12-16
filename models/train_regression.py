@@ -6,6 +6,7 @@ import mlflow
 import mlflow.sklearn
 from mlflow.tracking import MlflowClient
 import os
+import argparse
 
 from models.reference_data import load_reference_data
 from models.preprocessing import (
@@ -37,7 +38,6 @@ from sklearn.compose import TransformedTargetRegressor
 
 DATA_PATH = "data/processed/apd_ml_ready.csv"
 
-EXPERIMENTAL_MODE = True
 
 load_dotenv()
 
@@ -55,7 +55,7 @@ def signed_log1p(y):
 def signed_expm1(y):
     return np.sign(y) * np.expm1(np.abs(y))
 
-def train_model():
+def train_model(experimental_mode: bool = False):
    print(">>> train_model() est exécutée <<<")
    load_dotenv()
    DATABASE_URL = os.getenv("DATABASE_URL")
@@ -166,8 +166,9 @@ def train_model():
    cv = GroupKFold(n_splits=5)
 
    # Évaluation sur le référentiel fixe
-   X_test = prepare_features(reference_df)
-   y_test = reference_df[target].copy()
+   if not experimental_mode:
+       X_test = prepare_features(reference_df)
+       y_test = reference_df[target].copy()
 
    print("\n=== Distribution de la cible ===")
 
@@ -176,19 +177,19 @@ def train_model():
        percentiles=[0.25, 0.5, 0.75, 0.90, 0.95, 0.99]
    ))
 
-   print("\n--- TEST ---")
-   print(y_test.describe(
-       percentiles=[0.25, 0.5, 0.75, 0.90, 0.95, 0.99]
-   ))
-
    print("\n=== Engagements totaux ===")
    print("Total train :", y_train.sum())
-   print("Total test :", y_test.sum())
-
    print("Observations train :", len(X_train))
-   print("Observations test :", len(X_test))
 
-   if EXPERIMENTAL_MODE:
+   if not experimental_mode:
+       print("\n--- TEST ---")
+       print(y_test.describe(
+           percentiles=[0.25, 0.5, 0.75, 0.90, 0.95, 0.99]
+       ))
+       print("Total test :", y_test.sum())
+       print("Observations test :", len(X_test))
+
+   if experimental_mode:
        mlflow.set_experiment("APD_regression_experimental")
    else:
        mlflow.set_experiment("APD_regression")
@@ -215,22 +216,31 @@ def train_model():
            ).hexdigest()
 
            mlflow.set_tag("dataset_version", dataset_version)
-           test_dataset_version = hashlib.sha256(
-               pd.util.hash_pandas_object(
-                   pd.concat([X_test, y_test], axis=1),
-                   index=False
-               ).values.tobytes()
-           ).hexdigest()
+           if not experimental_mode:
+               test_dataset_version = hashlib.sha256(
+                   pd.util.hash_pandas_object(
+                       pd.concat([X_test, y_test], axis=1),
+                       index=False
+                   ).values.tobytes()
+               ).hexdigest()
 
-           mlflow.set_tag("test_dataset_version", test_dataset_version)
+               mlflow.set_tag(
+                   "test_dataset_version",
+                   test_dataset_version
+               )
            mlflow.set_tag("dataset_source", "postgresql")
            mlflow.set_tag("dataset_table", "apd_data")
            mlflow.log_param("dataset_rows", len(df))
            mlflow.log_param("train_rows", len(X_train))
-           mlflow.log_param("test_rows", len(X_test))
-           mlflow.log_param(
-               "split_strategy", "fixed_reference"
-           )
+           if experimental_mode:
+               mlflow.log_param(
+                   "split_strategy", "groupkfold_oof"
+               )
+           else:
+               mlflow.log_param("test_rows", len(X_test))
+               mlflow.log_param(
+                   "split_strategy", "fixed_reference"
+               )
            mlflow.log_param(
                "grouping_strategy",
                reference_metadata["grouping_strategy"]
@@ -280,7 +290,7 @@ def train_model():
            )
            mlflow.log_param("genre_encoding", "categorical")
            mlflow.log_param("genre_missing_strategy", "Non renseigné")
-           mlflow.log_param("experimental_mode", EXPERIMENTAL_MODE)
+           mlflow.log_param("experimental_mode", experimental_mode)
 
        except Exception as e:
            raise RuntimeError(
@@ -288,41 +298,42 @@ def train_model():
            ) from e
 
 
-       print("\n=== BENCHMARK NAIF ===")
+       if not experimental_mode:
+           print("\n=== BENCHMARK NAIF ===")
 
-       for strategy in ["mean", "median"]:
-           dummy = DummyRegressor(
-               strategy=strategy
-           )
+           for strategy in ["mean", "median"]:
+               dummy = DummyRegressor(
+                   strategy=strategy
+               )
 
-           dummy.fit(X_train, y_train)
-           dummy_pred = dummy.predict(X_test)
+               dummy.fit(X_train, y_train)
+               dummy_pred = dummy.predict(X_test)
 
-           dummy_mae = mean_absolute_error(
-               y_test, dummy_pred
-           )
+               dummy_mae = mean_absolute_error(
+                   y_test, dummy_pred
+               )
 
-           dummy_r2 = r2_score(
-               y_test, dummy_pred
-           )
+               dummy_r2 = r2_score(
+                   y_test, dummy_pred
+               )
 
-           print(f"\nDummy {strategy}")
-           print(f"MAE : {dummy_mae:.3f}")
-           print(f"R2 : {dummy_r2:.3f}")
+               print(f"\nDummy {strategy}")
+               print(f"MAE : {dummy_mae:.3f}")
+               print(f"R2 : {dummy_r2:.3f}")
 
-           mlflow.log_metric(
-               f"dummy_{strategy}_mae",
-               dummy_mae
-           )
+               mlflow.log_metric(
+                   f"dummy_{strategy}_mae",
+                   dummy_mae
+               )
 
-           mlflow.log_metric(
-               f"dummy_{strategy}_r2",
-               dummy_r2
-           )
+               mlflow.log_metric(
+                   f"dummy_{strategy}_r2",
+                   dummy_r2
+               )
 
 
        # Validation croisée interne par groupes
-       if EXPERIMENTAL_MODE:
+       if experimental_mode:
            print("\n=== VALIDATION CROISEE GROUPKFOLD ===")
 
            cv_results = cross_validate(
@@ -384,6 +395,52 @@ def train_model():
                "oof_mae": float(oof_mae),
                "oof_r2": float(oof_r2)
            })
+
+
+           # Benchmark naif OOF
+           print("\n=== BENCHMARK NAIF OOF ===")
+
+           for strategy in ["mean", "median"]:
+               dummy_oof = np.full(len(y_train), np.nan)
+
+               for train_idx, val_idx in zip(
+                   cv_results["indices"]["train"],
+                   cv_results["indices"]["test"]
+               ):
+                   dummy = DummyRegressor(
+                       strategy=strategy
+                   )
+
+                   dummy.fit(
+                       X_train.iloc[train_idx],
+                       y_train.iloc[train_idx]
+                   )
+
+                   dummy_oof[val_idx] = dummy.predict(
+                       X_train.iloc[val_idx]
+                   )
+
+               if not np.isfinite(dummy_oof).all():
+                   raise ValueError(
+                       "Predictions Dummy OOF non valides"
+                   )
+
+               dummy_oof_mae = mean_absolute_error(
+                   y_train, dummy_oof
+               )
+
+               dummy_oof_r2 = r2_score(
+                   y_train, dummy_oof
+               )
+
+               print(f"\nDummy OOF {strategy}")
+               print(f"MAE : {dummy_oof_mae:.3f}")
+               print(f"R2 : {dummy_oof_r2:.3f}")
+
+               mlflow.log_metrics({
+                   f"dummy_{strategy}_oof_mae": float(dummy_oof_mae),
+                   f"dummy_{strategy}_oof_r2": float(dummy_oof_r2)
+               })
 
 
            # Diagnostic des erreurs OOF
@@ -489,62 +546,31 @@ def train_model():
            })
 
        
+       # Fin du mode expérimental : évaluation OOF uniquement
+       if experimental_mode:
+           mlflow.set_tag("promotion", "not_promoted")
+           mlflow.set_tag("evaluation_mode", "groupkfold_oof")
+
+           print("\n=== FIN DU MODE EXPERIMENTAL ===")
+           print("Evaluation OOF uniquement")
+           print("Aucune promotion autorisee")
+
+           return {
+               "r2": round(float(oof_r2), 3),
+               "mae": round(float(oof_mae), 3),
+               "version": None,
+               "promoted": False,
+               "best_mae_before": None,
+               "evaluation_mode": "groupkfold_oof"
+           }
+
+       # Entraînement final hors mode expérimental
        model.fit(X_train, y_train)
 
        y_pred = model.predict(X_test)
 
        r2 = r2_score(y_test, y_pred)
        mae = mean_absolute_error(y_test, y_pred)
-
-
-       # Diagnostic des erreurs de prediction
-       if EXPERIMENTAL_MODE:
-           errors = pd.DataFrame({
-               "actual": y_test.to_numpy(),
-               "predicted": y_pred
-           })
-
-           errors["absolute_error"] = (
-               errors["actual"] - errors["predicted"]
-           ).abs()
-
-           errors["squared_error"] = (
-               errors["absolute_error"] ** 2
-           )
-
-           errors = errors.sort_values(
-               "squared_error",
-               ascending=False
-           )
-
-           total_sse = errors["squared_error"].sum()
-
-           print("\n=== DIAGNOSTIC DES ERREURS ===")
-
-           print("\nTop 20 erreurs quadratiques :")
-           print(errors.head(20).to_string(index=False))
-
-           for n in [1, 5, 10, 20, 100]:
-               contribution = (
-                   100 * errors.head(n)["squared_error"].sum()
-                   / total_sse
-                   if total_sse > 0 else 0.0
-               )
-
-               print(
-                   f"Top {n} : {contribution:.2f}% "
-                   "de l'erreur quadratique totale"
-               )
-
-               mlflow.log_metric(
-                   f"top_{n}_sse_pct",
-                   float(contribution)
-               )
-
-           mlflow.log_text(
-               errors.head(100).to_csv(index=False),
-               "diagnostics/top_100_errors.csv"
-           )
 
        metrics = {
            "r2": round(r2, 3),
@@ -555,10 +581,7 @@ def train_model():
        mlflow.log_metric("r2", r2)
        mlflow.log_metric("mae", mae)
 
-       if EXPERIMENTAL_MODE:
-           model_name = "apd_regression_experimental_model"
-       else:
-           model_name = "apd_regression_model"
+       model_name = "apd_regression_model"
 
        model_info = mlflow.sklearn.log_model(
            sk_model=model,
@@ -616,7 +639,7 @@ def train_model():
            r2=r2,
            best_r2=best_r2,
            comparable_datasets=comparable_datasets,
-           experimental_mode=EXPERIMENTAL_MODE
+           experimental_mode=experimental_mode
        )
 
        mlflow.set_tag(
@@ -650,7 +673,22 @@ def train_model():
 
        
 if __name__ == "__main__":
-    metrics = train_model()
+    parser = argparse.ArgumentParser(
+        description="Entraînement du modèle APD"
+    )
+
+    parser.add_argument(
+        "--experimental",
+        action="store_true",
+        help="Évaluation expérimentale GroupKFold OOF"
+    )
+
+    args = parser.parse_args()
+
+    metrics = train_model(
+        experimental_mode=args.experimental
+    )
+
     print("Entraînement terminé.")
     print(f"Métriques : {metrics}")
        

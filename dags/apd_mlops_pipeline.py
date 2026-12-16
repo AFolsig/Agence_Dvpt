@@ -56,7 +56,9 @@ def entrainer_modele():
     print("Résultat de la remédiation APD :", resultat)
 
     if resultat["status"] in (
-        "already_processed", "no_drift"
+        "already_processed",
+        "no_drift",
+        "warning",
     ):
         raise AirflowSkipException(
             "Aucun réentraînement nécessaire."
